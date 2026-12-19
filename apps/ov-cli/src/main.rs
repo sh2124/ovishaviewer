@@ -1,8 +1,9 @@
-//! `ovv`: the OvishaViewer developer tool for sprint 1.
+//! `ovv`: the OvishaViewer developer tool.
 //!
-//! `ovv capture` grabs the screen (or a test pattern), encodes it to H.264 and writes
-//! a raw `.h264` file you can play with VLC or `ffplay`, then prints how long each
-//! stage took. These numbers are the baseline every later sprint must beat.
+//! * `ovv capture` grabs the screen (or a test pattern), encodes it to H.264, writes a raw
+//!   `.h264` file and prints how long each stage took (sprint 1).
+//! * `ovv host` shares this screen on the local network, and `ovv view` shows it on another
+//!   computer, straight over QUIC with no server (sprint 2). `ovv discover` lists hosts.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -13,6 +14,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use ov_capture::{FrameSource, TestPattern};
 use ov_codec::{EncoderSettings, H264Encoder};
+
+mod clock;
+mod host;
+mod view;
 
 #[derive(Parser)]
 #[command(name = "ovv", version, about = "OvishaViewer developer tool")]
@@ -46,6 +51,51 @@ enum Command {
         #[arg(long, default_value_t = 720)]
         height: u32,
     },
+    /// Share this screen with a viewer on the same network. No server needed.
+    Host {
+        /// What to share.
+        #[arg(long, value_enum, default_value_t = Source::Screen)]
+        source: Source,
+        /// Name viewers see. Defaults to this computer's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// UDP port to listen on.
+        #[arg(long, default_value_t = ov_net::DEFAULT_PORT)]
+        port: u16,
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+        #[arg(long, default_value_t = 6000)]
+        kbps: u32,
+        /// Do not announce on the local network (viewers must type the address).
+        #[arg(long)]
+        no_announce: bool,
+        /// Exit after the first viewer leaves.
+        #[arg(long)]
+        once: bool,
+        /// Test pattern width and height.
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+        #[arg(long, default_value_t = 720)]
+        height: u32,
+    },
+    /// Show a host's screen: give its IP address, IP:port, or the name it announces.
+    View {
+        target: String,
+        /// Name the host sees. Defaults to this computer's name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Leave after this many seconds and print a summary.
+        #[arg(long)]
+        seconds: Option<f32>,
+        /// Decode without a window (benchmarks, CI).
+        #[arg(long)]
+        headless: bool,
+    },
+    /// List OvishaViewer hosts on this network.
+    Discover {
+        #[arg(long, default_value_t = 3.0)]
+        seconds: f32,
+    },
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -65,7 +115,39 @@ fn main() -> Result<()> {
             };
             capture(src.as_mut(), seconds, fps, kbps, &out)
         }
+        Command::Host { source, name, port, fps, kbps, no_announce, once, width, height } => {
+            let src: Box<dyn FrameSource> = match source {
+                Source::Screen => ov_capture::primary_screen().context("opening the screen")?,
+                Source::Test => Box::new(TestPattern::new(width, height)),
+            };
+            let name = name.unwrap_or_else(device_name);
+            host::run(src, host::HostArgs { name, port, fps, kbps, announce: !no_announce, once })
+        }
+        Command::View { target, name, seconds, headless } => {
+            view::run(view::ViewArgs { target, name: name.unwrap_or_else(device_name), seconds, headless })
+        }
+        Command::Discover { seconds } => {
+            let peers = ov_net::discover(Duration::from_secs_f32(seconds))?;
+            if peers.is_empty() {
+                println!("No OvishaViewer hosts found on this network.");
+            }
+            for p in peers {
+                let addrs: Vec<String> = p.addrs.iter().map(ToString::to_string).collect();
+                println!("{:<24} {}", p.name, addrs.join("  "));
+            }
+            Ok(())
+        }
     }
+}
+
+/// This computer's name, from the usual environment variables.
+fn device_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "OvishaViewer host".into())
 }
 
 fn capture(src: &mut dyn FrameSource, seconds: f32, fps: u32, kbps: u32, out: &PathBuf) -> Result<()> {
@@ -119,10 +201,4 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-fn pct(v: &mut [f64], p: usize) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    v.sort_by(f64::total_cmp);
-    v[(v.len() - 1) * p / 100]
-}
+use view::pct;

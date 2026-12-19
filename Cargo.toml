@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ov-capture", "crates/ov-codec", "apps/ov-cli"]
+members = ["crates/ov-capture", "crates/ov-codec", "crates/ov-net", "apps/ov-cli"]
 
 [workspace.package]
 version = "0.0.1"
@@ -12,6 +12,7 @@ authors = ["Ovisha Technologies"]
 [workspace.dependencies]
 ov-capture = { path = "crates/ov-capture" }
 ov-codec = { path = "crates/ov-codec" }
+ov-net = { path = "crates/ov-net" }
 thiserror = "2"
 openh264 = "0.9"
 xcap = "0.10"

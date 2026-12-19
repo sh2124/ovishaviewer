@@ -1,0 +1,17 @@
+[package]
+name = "ov-net"
+description = "Networking for OvishaViewer: QUIC link and serverless LAN discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bytes = "1.12.2"
+mdns-sd = "0.23"
+quinn = { version = "0.11", default-features = false, features = ["ring", "rustls", "runtime-tokio", "log"] }
+rcgen = "0.14.12"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+thiserror.workspace = true
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }

@@ -14,5 +14,8 @@ path = "src/main.rs"
 [dependencies]
 ov-capture.workspace = true
 ov-codec.workspace = true
+ov-net.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+minifb = "0.29.1"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
