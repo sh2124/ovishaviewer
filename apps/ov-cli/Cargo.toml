@@ -15,6 +15,7 @@ path = "src/main.rs"
 ov-capture.workspace = true
 ov-codec.workspace = true
 ov-net.workspace = true
+ov-input.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 minifb = "0.29.1"

@@ -4,6 +4,7 @@
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
+use crate::input::{InputEvent, Key, MouseButton};
 use crate::{NetError, Result};
 
 /// Largest message we accept: 16 MiB is far above one 4K keyframe.
@@ -11,10 +12,16 @@ pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    /// Viewer → host, first message on the stream.
-    Hello { name: String },
-    /// Host → viewer, answer to `Hello`.
-    Welcome { name: String, width: u32, height: u32 },
+    /// Viewer → host, first message on the stream. `proof` shows the viewer knows the
+    /// password without sending it (see [`crate::auth`]).
+    Hello { name: String, proof: [u8; 32] },
+    /// Host → viewer, answer to a good `Hello`. `control` says whether input is accepted;
+    /// `proof` shows the host knows the password too.
+    Welcome { name: String, width: u32, height: u32, control: bool, proof: [u8; 32] },
+    /// Host → viewer: the connection was refused, and why.
+    Denied { reason: String },
+    /// Viewer → host: mouse or keyboard input.
+    Input(InputEvent),
     /// Host → viewer: one encoded H.264 access unit.
     Frame {
         seq: u64,
@@ -37,21 +44,59 @@ const FRAME: u8 = 3;
 const KEYFRAME_REQUEST: u8 = 4;
 const PING: u8 = 5;
 const PONG: u8 = 6;
+const DENIED: u8 = 7;
+const INPUT: u8 = 8;
 
 impl Message {
     /// Encodes the message with its length prefix.
     pub fn encode(&self) -> Bytes {
         let mut body = BytesMut::new();
         match self {
-            Message::Hello { name } => {
+            Message::Hello { name, proof } => {
                 body.put_u8(HELLO);
+                body.put_slice(proof);
                 put_str(&mut body, name);
             }
-            Message::Welcome { name, width, height } => {
+            Message::Welcome { name, width, height, control, proof } => {
                 body.put_u8(WELCOME);
                 body.put_u32(*width);
                 body.put_u32(*height);
+                body.put_u8(u8::from(*control));
+                body.put_slice(proof);
                 put_str(&mut body, name);
+            }
+            Message::Denied { reason } => {
+                body.put_u8(DENIED);
+                put_str(&mut body, reason);
+            }
+            Message::Input(ev) => {
+                body.put_u8(INPUT);
+                match *ev {
+                    InputEvent::MouseMove { x, y } => {
+                        body.put_u8(0);
+                        body.put_u16(x);
+                        body.put_u16(y);
+                    }
+                    InputEvent::Button { button, down } => {
+                        body.put_u8(1);
+                        body.put_u8(match button {
+                            MouseButton::Left => 0,
+                            MouseButton::Right => 1,
+                            MouseButton::Middle => 2,
+                        });
+                        body.put_u8(u8::from(down));
+                    }
+                    InputEvent::Scroll { dx, dy } => {
+                        body.put_u8(2);
+                        body.put_i16(dx);
+                        body.put_i16(dy);
+                    }
+                    InputEvent::Key { key, down } => {
+                        body.put_u8(3);
+                        body.put_u16(key.code());
+                        body.put_u8(u8::from(down));
+                    }
+                }
             }
             Message::Frame { seq, captured_us, keyframe, data } => {
                 body.reserve(18 + data.len());
@@ -87,12 +132,49 @@ impl Message {
         let kind = body.get_u8();
         let need = |b: &Bytes, n: usize| if b.remaining() < n { Err(short()) } else { Ok(()) };
         Ok(match kind {
-            HELLO => Message::Hello { name: get_str(&mut body)? },
+            HELLO => {
+                let proof = get_proof(&mut body)?;
+                Message::Hello { name: get_str(&mut body)?, proof }
+            }
             WELCOME => {
-                need(&body, 8)?;
+                need(&body, 9)?;
                 let width = body.get_u32();
                 let height = body.get_u32();
-                Message::Welcome { name: get_str(&mut body)?, width, height }
+                let control = body.get_u8() != 0;
+                let proof = get_proof(&mut body)?;
+                Message::Welcome { name: get_str(&mut body)?, width, height, control, proof }
+            }
+            DENIED => Message::Denied { reason: get_str(&mut body)? },
+            INPUT => {
+                need(&body, 1)?;
+                Message::Input(match body.get_u8() {
+                    0 => {
+                        need(&body, 4)?;
+                        InputEvent::MouseMove { x: body.get_u16(), y: body.get_u16() }
+                    }
+                    1 => {
+                        need(&body, 2)?;
+                        let button = match body.get_u8() {
+                            0 => MouseButton::Left,
+                            1 => MouseButton::Right,
+                            2 => MouseButton::Middle,
+                            b => return Err(NetError::Protocol(format!("unknown mouse button {b}"))),
+                        };
+                        InputEvent::Button { button, down: body.get_u8() != 0 }
+                    }
+                    2 => {
+                        need(&body, 4)?;
+                        InputEvent::Scroll { dx: body.get_i16(), dy: body.get_i16() }
+                    }
+                    3 => {
+                        need(&body, 3)?;
+                        let code = body.get_u16();
+                        let key = Key::from_code(code)
+                            .ok_or_else(|| NetError::Protocol(format!("unknown key {code}")))?;
+                        InputEvent::Key { key, down: body.get_u8() != 0 }
+                    }
+                    k => return Err(NetError::Protocol(format!("unknown input kind {k}"))),
+                })
             }
             FRAME => {
                 need(&body, 17)?;
@@ -121,6 +203,15 @@ fn put_str(b: &mut BytesMut, s: &str) {
     b.put_slice(s);
 }
 
+fn get_proof(b: &mut Bytes) -> Result<[u8; 32]> {
+    if b.remaining() < 32 {
+        return Err(NetError::Protocol("message too short".into()));
+    }
+    let mut p = [0u8; 32];
+    b.copy_to_slice(&mut p);
+    Ok(p)
+}
+
 fn get_str(b: &mut Bytes) -> Result<String> {
     if b.remaining() < 2 {
         return Err(NetError::Protocol("message too short".into()));
@@ -145,8 +236,19 @@ mod tests {
 
     #[test]
     fn every_message_round_trips() {
-        round_trip(Message::Hello { name: "Akshay's laptop".into() });
-        round_trip(Message::Welcome { name: "पुणे office".into(), width: 1920, height: 1080 });
+        round_trip(Message::Hello { name: "Akshay's laptop".into(), proof: [7; 32] });
+        round_trip(Message::Welcome {
+            name: "पुणे office".into(),
+            width: 1920,
+            height: 1080,
+            control: true,
+            proof: [9; 32],
+        });
+        round_trip(Message::Denied { reason: "wrong password".into() });
+        round_trip(Message::Input(InputEvent::MouseMove { x: 0, y: 65535 }));
+        round_trip(Message::Input(InputEvent::Button { button: MouseButton::Right, down: true }));
+        round_trip(Message::Input(InputEvent::Scroll { dx: -1, dy: 3 }));
+        round_trip(Message::Input(InputEvent::Key { key: Key::Control, down: false }));
         round_trip(Message::Frame {
             seq: 7,
             captured_us: 123_456_789,
@@ -165,5 +267,10 @@ mod tests {
             assert!(Message::decode(wire.slice(4..cut)).is_err());
         }
         assert!(Message::decode(Bytes::from_static(&[200])).is_err());
+        let wire = Message::Input(InputEvent::Key { key: Key::A, down: true }).encode();
+        for cut in 4..wire.len() {
+            assert!(Message::decode(wire.slice(4..cut)).is_err());
+        }
+        assert!(Message::decode(Bytes::from_static(&[8, 3, 0xff, 0xff, 1])).is_err(), "unknown key");
     }
 }

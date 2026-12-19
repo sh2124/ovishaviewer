@@ -7,16 +7,21 @@
 //! * a tiny message protocol on one QUIC stream ([`Message`]);
 //! * finding hosts on the same network with mDNS ([`Announcer`], [`discover`]).
 //!
-//! Trust is not settled yet: the QUIC certificate is self-signed and the viewer
-//! accepts any certificate. Sprint 3 adds the Noise handshake with device keys and
-//! the password check, so this link must only be used on a network you trust.
+//! Trust: the QUIC certificate is self-signed, so identity comes from the one-time
+//! password instead. Both sides prove they know it, bound to their own TLS session
+//! ([`auth`]), so a man in the middle is detected and never sees the password.
+//! Long-term device keys for saved contacts come later.
 
+pub mod auth;
 mod discovery;
+pub mod input;
 mod link;
 mod message;
 
+pub use auth::{generate_password, normalise as normalise_password};
 pub use bytes::Bytes;
 pub use discovery::{Announcer, Peer, SERVICE_TYPE, discover};
+pub use input::{InputEvent, Key, MouseButton};
 pub use link::{Host, MsgReader, MsgWriter, Session, connect};
 pub use message::{MAX_MESSAGE, Message};
 
@@ -38,6 +43,10 @@ pub enum NetError {
     Closed(String),
     #[error("bad message: {0}")]
     Protocol(String),
+    #[error("refused by the host: {0}")]
+    Denied(String),
+    #[error("the host could not prove it knows the password; the connection may be intercepted")]
+    HostNotVerified,
     #[error("LAN discovery: {0}")]
     Discovery(String),
 }

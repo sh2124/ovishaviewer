@@ -1,6 +1,6 @@
 ## OvishaViewer developer preview
 
-`ovv` is the OvishaViewer command line tool. On the same Wi-Fi or office network, one computer can show another computer's screen live, with no server and no internet.
+`ovv` is the OvishaViewer command line tool. On the same Wi-Fi or office network, you can see and control another computer (mouse and keyboard), protected by a one-time password. No server and no internet needed.
 
 | Download | For |
 | --- | --- |
@@ -10,12 +10,12 @@
 | `linux-x64.tar.gz` | 64-bit Linux (Ubuntu 24.04, Debian 13, Fedora 40 or newer) |
 
 ### Try it
-On the computer to share: `ovv host`. On the other computer: `ovv discover`, then `ovv view "<name>"` or `ovv view <ip address>`. Allow UDP port 21118 in the host's firewall.
+On the computer to control: `ovv host` (it prints a password). On the other computer: `ovv discover`, then `ovv view "<name>"` or `ovv view <ip address>`, and type the password. Allow UDP port 21118 in the host's firewall. `ovv host --view-only` lets people watch without control.
 
 ### Please note
-- **Developer preview, not the finished app.** No password or device check yet: use it only on a network you trust. That comes in sprint 3.
-- **macOS:** the files are not signed yet. Right-click `ovv` and choose Open the first time, or run `xattr -d com.apple.quarantine ovv`. macOS asks for Screen Recording permission for the terminal.
-- **Linux:** needs PipeWire and X11 or Wayland libraries, which desktop distributions already have.
+- **Developer preview, not the finished app.** Command line only, same network only for now. See [what's done and missing](https://github.com/sh2124/ovishaviewer/blob/main/docs/STATUS.md).
+- **macOS:** the files are not signed yet. Right-click `ovv` and choose Open the first time, or run `xattr -d com.apple.quarantine ovv`. On the host, allow the terminal Screen Recording and Accessibility (for control) in System Settings > Privacy & Security.
+- **Linux:** needs PipeWire and X11 or Wayland libraries, which desktop distributions already have. Control works in X11 sessions; on Wayland only X11 apps receive input for now.
 - **Windows:** SmartScreen may warn because the file is not signed yet. Choose More info, then Run anyway.
 
 Measured speed and use cases: see the [README](https://github.com/sh2124/ovishaviewer#performance).

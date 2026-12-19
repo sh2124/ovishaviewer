@@ -12,6 +12,7 @@ use ov_net::{Bytes, DEFAULT_PORT, Message};
 use tokio::sync::mpsc;
 
 use crate::clock::{self, ClockSync};
+use crate::remote_input::InputCapture;
 
 pub struct ViewArgs {
     pub target: String,
@@ -20,6 +21,10 @@ pub struct ViewArgs {
     pub seconds: Option<f32>,
     /// Decode without opening a window.
     pub headless: bool,
+    /// Password shown on the host. Asked for if missing.
+    pub password: Option<String>,
+    /// Never send mouse or keyboard input, even if the host allows it.
+    pub view_only: bool,
 }
 
 struct Incoming {
@@ -32,11 +37,30 @@ struct Incoming {
 pub fn run(args: ViewArgs) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let addr = resolve(&args.target)?;
+    let password = match args.password {
+        Some(p) => p,
+        None => ask_password()?,
+    };
     println!("Connecting to {addr} directly (no server)...");
-    let session =
-        rt.block_on(ov_net::connect(addr, &args.name)).with_context(|| format!("connecting to {addr}"))?;
+    let session = rt
+        .block_on(ov_net::connect(addr, &args.name, &password))
+        .with_context(|| format!("connecting to {addr}"))?;
     let (host_name, width, height) = (session.peer_name.clone(), session.width, session.height);
-    println!("Connected to \"{host_name}\" ({width}x{height}), QUIC rtt {:.2} ms", ms_f(session.rtt()));
+    let control = session.control && !args.view_only && !args.headless;
+    println!(
+        "Connected to \"{host_name}\" ({width}x{height}), QUIC rtt {:.2} ms, password verified both ways",
+        ms_f(session.rtt())
+    );
+    println!(
+        "{}",
+        if control {
+            "You can use the host's mouse and keyboard in the window."
+        } else if session.control {
+            "View only (your choice)."
+        } else {
+            "View only: the host does not allow control."
+        }
+    );
 
     let ov_net::Session { mut writer, mut reader, conn, .. } = session;
     let sync = Arc::new(Mutex::new(ClockSync::default()));
@@ -96,6 +120,11 @@ pub fn run(args: ViewArgs) -> Result<()> {
         Some(win)
     };
 
+    let input_capture = InputCapture::default();
+    if control && let Some(win) = window.as_mut() {
+        input_capture.attach(win);
+    }
+    let mut input = input_capture;
     let mut decoder = H264Decoder::new()?;
     let mut pixels: Vec<u32> = Vec::new();
     let mut pic_size = (0usize, 0usize);
@@ -156,6 +185,11 @@ pub fn run(args: ViewArgs) -> Result<()> {
             } else {
                 win.update();
             }
+            if control {
+                for ev in input.poll(win, pic_size) {
+                    let _ = out_tx.send(Message::Input(ev));
+                }
+            }
         }
         // Capture-to-screen time: host capture instant, mapped to our clock, until now.
         if let (Some(captured), Some(offset)) = (newest, sync.lock().expect("clock lock").offset_us()) {
@@ -169,13 +203,20 @@ pub fn run(args: ViewArgs) -> Result<()> {
             let line = stats.line(secs, rtt);
             println!("{line}");
             if let Some(win) = window.as_mut() {
-                win.set_title(&format!("OvishaViewer - {host_name} - {line}"));
+                win.set_title(&format!(
+                    "OvishaViewer - {host_name} - {} - {line}",
+                    if control { "control" } else { "view only" }
+                ));
             }
             total.absorb(&mut stats);
             last_report = Instant::now();
         }
     }
     total.absorb(&mut stats);
+    for ev in input.release_all() {
+        let _ = out_tx.send(Message::Input(ev));
+    }
+    std::thread::sleep(Duration::from_millis(50)); // let the release go out
     conn.close(0u32.into(), b"viewer closed");
 
     let secs = started.elapsed().as_secs_f64();
@@ -225,6 +266,19 @@ impl Stats {
         self.decode_ms.append(&mut other.decode_ms);
         *other = Stats::default();
     }
+}
+
+fn ask_password() -> Result<String> {
+    use std::io::Write;
+    print!("Password shown on the host: ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let p = line.trim().to_string();
+    if p.is_empty() {
+        bail!("no password given");
+    }
+    Ok(p)
 }
 
 /// `192.168.1.20`, `192.168.1.20:21118`, `[fe80::1]:21118`, or a host name seen on the LAN.

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/ov-capture", "crates/ov-codec", "crates/ov-net", "apps/ov-cli"]
+members = ["crates/ov-capture", "crates/ov-codec", "crates/ov-net", "crates/ov-input", "apps/ov-cli"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sh2124/ovishaviewer"
@@ -13,6 +13,7 @@ authors = ["Ovisha Technologies"]
 ov-capture = { path = "crates/ov-capture" }
 ov-codec = { path = "crates/ov-codec" }
 ov-net = { path = "crates/ov-net" }
+ov-input = { path = "crates/ov-input" }
 thiserror = "2"
 openh264 = "0.9"
 xcap = "0.10"

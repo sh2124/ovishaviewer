@@ -1,0 +1,13 @@
+[package]
+name = "ov-input"
+description = "Remote input for OvishaViewer: performs the viewer's mouse and keyboard events on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+enigo = "0.6.1"
+ov-net.workspace = true
+thiserror.workspace = true

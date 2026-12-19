@@ -21,6 +21,10 @@ pub struct HostArgs {
     pub announce: bool,
     /// Stop after the first viewer leaves (used by tests).
     pub once: bool,
+    /// One-time password viewers must know.
+    pub password: String,
+    /// Let the viewer use this computer's mouse and keyboard.
+    pub control: bool,
 }
 
 pub fn run(mut src: Box<dyn FrameSource>, args: HostArgs) -> Result<()> {
@@ -29,7 +33,8 @@ pub fn run(mut src: Box<dyn FrameSource>, args: HostArgs) -> Result<()> {
 
     let first = src.next_frame().context("capturing the first frame")?;
     let (width, height) = (first.width, first.height);
-    let host = Host::bind(args.port).with_context(|| format!("listening on UDP port {}", args.port))?;
+    let host =
+        Arc::new(Host::bind(args.port).with_context(|| format!("listening on UDP port {}", args.port))?);
     let port = host.local_port()?;
     let _announcer = if args.announce {
         Some(Announcer::start(&args.name, port).context("announcing on the local network")?)
@@ -45,17 +50,46 @@ pub fn run(mut src: Box<dyn FrameSource>, args: HostArgs) -> Result<()> {
     if args.announce {
         println!("Viewers on this network can run:  ovv view \"{}\"", args.name);
     }
+    println!();
+    println!("    Password:  {}", args.password);
+    println!();
+    println!(
+        "Only someone with this password can connect. {}",
+        if args.control {
+            "They can use your mouse and keyboard."
+        } else {
+            "View only: they cannot control anything."
+        }
+    );
 
     loop {
-        let session = match rt.block_on(host.accept(&args.name, width, height)) {
+        let session = match rt.block_on(host.accept(&args.name, width, height, &args.password, args.control))
+        {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("A viewer failed to connect: {e}");
                 continue;
             }
         };
-        println!("Viewer \"{}\" connected from {}", session.peer_name, session.remote_address());
+        println!(
+            "Viewer \"{}\" connected from {}{}",
+            session.peer_name,
+            session.remote_address(),
+            if session.control { " and can control this computer" } else { " (view only)" }
+        );
+        // While this viewer is connected, anyone else gets a clear "busy" instead of a timeout.
+        let busy = rt.spawn({
+            let host = host.clone();
+            async move {
+                loop {
+                    if host.refuse_next("another viewer is already connected").await.is_err() {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        });
         let (back, result) = rt.block_on(serve(session, src, args.fps, args.kbps));
+        busy.abort();
         src = back;
         match result {
             Ok(frames) => println!("Viewer left after {frames} frames"),
@@ -74,7 +108,10 @@ async fn serve(
     fps: u32,
     kbps: u32,
 ) -> (Box<dyn FrameSource>, Result<u64>) {
-    let Session { mut writer, mut reader, .. } = session;
+    let Session { mut writer, mut reader, control, .. } = session;
+    // Input is performed on its own thread: the platform input APIs are blocking and some
+    // are not Send. Dropping the sender ends the thread, which releases held keys.
+    let input_tx = if control { start_injector() } else { None };
     // Two frames of queue at most: when the network is slower than the encoder, capture
     // waits, so the viewer always gets a recent picture instead of a growing backlog.
     let (frame_tx, mut frame_rx) = mpsc::channel::<Message>(2);
@@ -95,6 +132,12 @@ async fn serve(
                     let _ = ctl_tx.send(Message::Pong { t_us, peer_us: clock::now_us() });
                 }
                 Message::KeyframeRequest => key.store(true, Ordering::Relaxed),
+                // Input from a view-only session is ignored, not just hidden in the viewer.
+                Message::Input(ev) => {
+                    if let Some(tx) = &input_tx {
+                        let _ = tx.send(ev);
+                    }
+                }
                 _ => {}
             }
         }
@@ -166,6 +209,44 @@ fn encode_loop(
         if let Some(rest) = frame_time.checked_sub(tick.elapsed()) {
             std::thread::sleep(rest);
         }
+    }
+}
+
+fn start_injector() -> Option<std::sync::mpsc::Sender<ov_net::InputEvent>> {
+    let (tx, rx) = std::sync::mpsc::channel::<ov_net::InputEvent>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut injector = match ov_input::Injector::new() {
+            Ok(i) => {
+                let _ = ready_tx.send(Ok(i.display()));
+                i
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(e.to_string()));
+                return;
+            }
+        };
+        let mut warned = false;
+        for ev in rx {
+            if let Err(e) = injector.apply(ev)
+                && !warned
+            {
+                eprintln!("Remote input failed: {e}");
+                warned = true;
+            }
+        }
+        injector.release_all();
+    });
+    match ready_rx.recv() {
+        Ok(Ok((w, h))) => {
+            println!("Remote control ready on a {w}x{h} display");
+            Some(tx)
+        }
+        Ok(Err(e)) => {
+            eprintln!("{e}. Continuing view only.");
+            None
+        }
+        Err(_) => None,
     }
 }
 
