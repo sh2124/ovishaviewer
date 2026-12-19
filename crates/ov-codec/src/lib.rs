@@ -161,7 +161,7 @@ mod tests {
 
         // Average error per channel stays small (lossy, but recognisable).
         let mut total = 0u64;
-        for (src, out) in frame.data.chunks_exact(4).zip(pic.rgba.chunks_exact(4)) {
+        for (src, out) in frame.data.as_chunks::<4>().0.iter().zip(pic.rgba.as_chunks::<4>().0) {
             // source is BGRA, decoded is RGBA
             total += u64::from(src[2].abs_diff(out[0]));
             total += u64::from(src[1].abs_diff(out[1]));
