@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,12 +31,23 @@ jobs:
       - run: cargo test
       - name: Encode a test pattern
         run: cargo run --release -p ov-cli -- capture --source test --seconds 2 --out ci.h264
-      - name: Stream a test pattern from host to viewer over loopback
+      - name: Host and viewer end to end (password, stream, wrong password, busy)
         shell: bash
         run: |
           cargo build --release -p ov-cli
-          ./target/release/ovv host --source test --no-announce --once --port 21118 &
+          ovv=./target/release/ovv
+          $ovv host --source test --no-announce --port 21118 --password ci-pass-123 > host.log 2>&1 &
+          sleep 3
+          $ovv view 127.0.0.1:21118 --headless --seconds 6 --password "CI PASS 123" | tee view.log &
           sleep 2
-          ./target/release/ovv view 127.0.0.1:21118 --headless --seconds 5 | tee view.log
-          wait
+          # A second viewer while the first is connected is told the host is busy.
+          ! $ovv view 127.0.0.1:21118 --headless --seconds 1 --password ci-pass-123 2> busy.log
+          grep -q "already connected" busy.log
+          wait %2
           grep -q "Frames shown" view.log
+          grep -q "password verified both ways" view.log
+          sleep 2
+          # A wrong password is refused.
+          ! $ovv view 127.0.0.1:21118 --headless --seconds 1 --password wrong-one 2> wrong.log
+          grep -q "wrong password" wrong.log
+          kill %1 || true

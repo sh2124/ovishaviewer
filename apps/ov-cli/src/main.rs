@@ -17,6 +17,7 @@ use ov_codec::{EncoderSettings, H264Encoder};
 
 mod clock;
 mod host;
+mod remote_input;
 mod view;
 
 #[derive(Parser)]
@@ -72,6 +73,12 @@ enum Command {
         /// Exit after the first viewer leaves.
         #[arg(long)]
         once: bool,
+        /// Use this password instead of a new random one.
+        #[arg(long)]
+        password: Option<String>,
+        /// Let viewers watch but not control the mouse and keyboard.
+        #[arg(long)]
+        view_only: bool,
         /// Test pattern width and height.
         #[arg(long, default_value_t = 1280)]
         width: u32,
@@ -90,6 +97,12 @@ enum Command {
         /// Decode without a window (benchmarks, CI).
         #[arg(long)]
         headless: bool,
+        /// The password shown on the host (asked for if not given).
+        #[arg(long)]
+        password: Option<String>,
+        /// Watch only; never send mouse or keyboard input.
+        #[arg(long)]
+        view_only: bool,
     },
     /// List OvishaViewer hosts on this network.
     Discover {
@@ -115,17 +128,47 @@ fn main() -> Result<()> {
             };
             capture(src.as_mut(), seconds, fps, kbps, &out)
         }
-        Command::Host { source, name, port, fps, kbps, no_announce, once, width, height } => {
+        Command::Host {
+            source,
+            name,
+            port,
+            fps,
+            kbps,
+            no_announce,
+            once,
+            password,
+            view_only,
+            width,
+            height,
+        } => {
             let src: Box<dyn FrameSource> = match source {
                 Source::Screen => ov_capture::primary_screen().context("opening the screen")?,
                 Source::Test => Box::new(TestPattern::new(width, height)),
             };
             let name = name.unwrap_or_else(device_name);
-            host::run(src, host::HostArgs { name, port, fps, kbps, announce: !no_announce, once })
+            let password = password.unwrap_or_else(ov_net::generate_password);
+            host::run(
+                src,
+                host::HostArgs {
+                    name,
+                    port,
+                    fps,
+                    kbps,
+                    announce: !no_announce,
+                    once,
+                    password,
+                    control: !view_only,
+                },
+            )
         }
-        Command::View { target, name, seconds, headless } => {
-            view::run(view::ViewArgs { target, name: name.unwrap_or_else(device_name), seconds, headless })
-        }
+        Command::View { target, name, seconds, headless, password, view_only } => view::run(view::ViewArgs {
+            target,
+            name: name.unwrap_or_else(device_name),
+            seconds,
+            headless,
+            password,
+            view_only,
+        }),
         Command::Discover { seconds } => {
             let peers = ov_net::discover(Duration::from_secs_f32(seconds))?;
             if peers.is_empty() {

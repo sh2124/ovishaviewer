@@ -8,7 +8,7 @@ Share a 9-digit ID and a one-time password, and someone can help you on your com
 Your screen, keyboard and files go straight between the two computers, end-to-end encrypted.
 On the same Wi-Fi or office network it works with no server and no internet at all.
 
-> Status: **early development (sprint 2 of 10).** You can watch another computer's screen live on the same network. Not ready for everyday use yet.
+> Status: **early development (sprint 3 of 10).** On the same network you can see and control another computer (mouse and keyboard), protected by a one-time password. It's a command line tool for now; the app with buttons comes later. See [what's done and what's missing](docs/STATUS.md).
 
 
 ## Performance
@@ -39,8 +39,8 @@ is the next performance step.
 
 ## What you can do with it
 
-The LAN screen sharing below works today. The other screens are the planned app, shown as design
-previews while it is being built.
+Seeing and controlling a computer on the same network works today. The other screens are the
+planned app, shown as design previews while it is being built.
 
 | | |
 | --- | --- |
@@ -48,9 +48,15 @@ previews while it is being built.
 | ![Fix the shop PC in minutes](docs/promo/usecase-support.png) **IT support:** fix a PC in minutes | ![Send files both ways](docs/promo/usecase-files.png) **Files:** both ways, any size |
 | ![Look after every PC](docs/promo/usecase-office.png) **Office and classroom:** saved PCs, unattended access | ![Safe even when a stranger calls](docs/promo/usecase-privacy.png) **Privacy and safety:** Scam Shield, panic key |
 
-### How sprint 2 works
+### Remote control, tested between two computers
+
+![Sprint 3: typing, clicking and drawing on another computer through OvishaViewer](docs/screenshots/sprint3-remote-control.png)
+
+<details><summary>How sprint 2 (live view, no server) works</summary>
 
 ![Sprint 2: one computer showing another computer's screen live over the LAN, no server](docs/screenshots/sprint2-how-it-works.png)
+
+</details>
 
 ## Why OvishaViewer
 
@@ -59,7 +65,7 @@ previews while it is being built.
 - **Safe by design:** privacy masks for WhatsApp and bank apps, Scam Shield, a panic key, time-limited access and a session receipt after every session.
 - **For everyone:** English, मराठी and हिंदी from day one.
 
-## What works today (sprint 2)
+## What works today (sprint 3)
 
 | Part | Status |
 | --- | --- |
@@ -69,30 +75,41 @@ previews while it is being built.
 | Live view over the LAN: QUIC link, no server | Done (sprint 2) |
 | Find computers by name on the LAN (mDNS) | Done (sprint 2) |
 | Live latency and fps readout | Done (sprint 2) |
-| Encryption with device keys, password, remote control, the app UI | Coming in sprints 3 to 8 |
+| Remote mouse and keyboard (Windows, macOS, Linux X11) | Done (sprint 3) |
+| One-time password, checked both ways, never sent over the network | Done (sprint 3) |
+| View-only mode, busy and wrong-password refusals | Done (sprint 3) |
+| Connecting over the internet, file transfer, clipboard, the app UI | Coming next, see [STATUS](docs/STATUS.md) |
 
-> The sprint 2 link uses QUIC's TLS with a self-signed certificate and does not check who is on
-> the other end yet. Use it only on a network you trust. Sprint 3 adds device keys and the password.
+> **How the password protects you.** The host shows a one-time password. Both computers prove they
+> know it with an HMAC tied to their own encrypted QUIC session, so the password itself never crosses
+> the network, and someone in the middle can neither pass the check nor learn the password. Wrong
+> guesses are answered more and more slowly.
 
 ## Try it
 
-On the computer to share (the host):
+Download `ovv` for your system from [Releases](https://github.com/sh2124/ovishaviewer/releases), or build it (see below).
+
+On the computer to be controlled (the host):
 
 ```sh
-cargo run --release -p ov-cli -- host                    # shares the screen as this computer's name
-cargo run --release -p ov-cli -- host --name "Office PC" # or choose the name
+ovv host                    # shares the screen and prints a password like k7m-2qx-9fd
+ovv host --name "Office PC" # choose the name others see
+ovv host --view-only        # they can watch but not control
 ```
 
 On the other computer on the same network (the viewer):
 
 ```sh
-cargo run --release -p ov-cli -- discover               # lists hosts nearby
-cargo run --release -p ov-cli -- view "Office PC"       # by name...
-cargo run --release -p ov-cli -- view 192.168.1.20      # ...or by IP address
+ovv discover               # lists hosts nearby
+ovv view "Office PC"       # by name, then type the password...
+ovv view 192.168.1.20      # ...or by IP address
 ```
 
-The window title shows fps, capture-to-screen latency, bitrate and round-trip time. Allow UDP port
-21118 through the host's firewall. `--source test` shares a moving test image instead of the screen,
+Move the mouse, click, scroll and type in the window to control the host. The window title shows
+fps, capture-to-screen latency, bitrate and round-trip time. Allow UDP port 21118 through the host's
+firewall (Windows asks the first time). On macOS, give the terminal **Screen Recording** and
+**Accessibility** permission on the host. On Linux, control works in X11 sessions; Wayland sessions
+only pass input to X11 apps for now. `--source test` shares a moving test image instead of the screen,
 and `view --headless --seconds 10` prints a benchmark summary without opening a window.
 
 Sprint 1's recorder still works: `ovv capture --seconds 5` writes `capture.h264` and prints capture
@@ -105,11 +122,12 @@ See [Performance](#performance) for measured speed.
 ```text
 crates/ov-capture   screen capture: one FrameSource trait, a backend per OS, plus a test pattern
 crates/ov-codec     H.264 encoder and decoder
-crates/ov-net       QUIC link, message protocol, LAN discovery (mDNS)
+crates/ov-net       QUIC link, message protocol, password proof, LAN discovery (mDNS)
+crates/ov-input     performs the viewer's mouse and keyboard on the host
 apps/ov-cli         `ovv`, the developer tool: capture, host, view, discover
 ```
 
-More crates (crypto, input, session, files) and the desktop app arrive sprint by sprint.
+More crates (session, files, rendezvous) and the desktop app arrive sprint by sprint.
 
 ## Building
 

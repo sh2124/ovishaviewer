@@ -9,6 +9,9 @@ use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::auth;
 use crate::{ALPN, MAX_MESSAGE, Message, NetError, Result};
 
 /// One end of a live link.
@@ -21,6 +24,8 @@ pub struct Session {
     /// Host screen size, as the host announced it (zero on the host side).
     pub width: u32,
     pub height: u32,
+    /// Whether the host accepts mouse and keyboard input in this session.
+    pub control: bool,
     _endpoint: Endpoint,
 }
 
@@ -82,6 +87,7 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 /// Accepts viewers. Listens on UDP, all IPv4 interfaces.
 pub struct Host {
     endpoint: Endpoint,
+    failures: AtomicU32,
 }
 
 impl Host {
@@ -101,33 +107,81 @@ impl Host {
         let mut config = ServerConfig::with_crypto(Arc::new(quic));
         config.transport_config(transport());
         let endpoint = Endpoint::server(config, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
-        Ok(Host { endpoint })
+        Ok(Host { endpoint, failures: AtomicU32::new(0) })
     }
 
     pub fn local_port(&self) -> Result<u16> {
         Ok(self.endpoint.local_addr()?.port())
     }
 
-    /// Waits for the next viewer, reads its `Hello` and answers `Welcome`.
-    pub async fn accept(&self, name: &str, width: u32, height: u32) -> Result<Session> {
+    /// Waits for the next viewer and checks its password proof. A good viewer gets
+    /// `Welcome`; a wrong one gets `Denied` and this returns [`NetError::Denied`].
+    /// Each wrong attempt makes the next one wait a little longer (up to 10 s).
+    pub async fn accept(
+        &self,
+        name: &str,
+        width: u32,
+        height: u32,
+        password: &str,
+        control: bool,
+    ) -> Result<Session> {
         let incoming =
             self.endpoint.accept().await.ok_or_else(|| NetError::Closed("listener stopped".into()))?;
         let conn = incoming.await.map_err(|e| NetError::Connect(e.to_string()))?;
         let (send, recv) = conn.accept_bi().await.map_err(|e| NetError::Closed(e.to_string()))?;
         let (mut writer, mut reader) = (MsgWriter(send), MsgReader(recv));
-        let peer_name = match tokio::time::timeout(Duration::from_secs(5), reader.recv()).await {
-            Ok(Ok(Message::Hello { name })) => name,
-            Ok(Ok(other)) => return Err(NetError::Protocol(format!("expected Hello, got {other:?}"))),
-            Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(NetError::Protocol("viewer sent no Hello".into())),
-        };
-        writer.send(&Message::Welcome { name: name.into(), width, height }).await?;
-        Ok(Session { conn, writer, reader, peer_name, width: 0, height: 0, _endpoint: self.endpoint.clone() })
+        let (peer_name, viewer_proof) =
+            match tokio::time::timeout(Duration::from_secs(5), reader.recv()).await {
+                Ok(Ok(Message::Hello { name, proof })) => (name, proof),
+                Ok(Ok(other)) => return Err(NetError::Protocol(format!("expected Hello, got {other:?}"))),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(NetError::Protocol("viewer sent no Hello".into())),
+            };
+        let exporter = exporter(&conn)?;
+        if !auth::verify(password, auth::VIEWER, &exporter, &viewer_proof) {
+            let n = self.failures.fetch_add(1, Ordering::Relaxed) + 1;
+            tokio::time::sleep(Duration::from_secs(u64::from(n.min(10)))).await;
+            let _ = writer.send(&Message::Denied { reason: "wrong password".into() }).await;
+            let _ = writer.0.finish();
+            // Give the refusal a moment to arrive before the connection is dropped.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            return Err(NetError::Denied(format!("\"{peer_name}\" gave a wrong password")));
+        }
+        self.failures.store(0, Ordering::Relaxed);
+        let proof = auth::proof(password, auth::HOST, &exporter);
+        writer.send(&Message::Welcome { name: name.into(), width, height, control, proof }).await?;
+        Ok(Session {
+            conn,
+            writer,
+            reader,
+            peer_name,
+            width: 0,
+            height: 0,
+            control,
+            _endpoint: self.endpoint.clone(),
+        })
     }
 }
 
-/// Connects to a host, says `Hello` and waits for `Welcome`.
-pub async fn connect(addr: SocketAddr, name: &str) -> Result<Session> {
+impl Host {
+    /// Answers the next connection attempt with `Denied { reason }`, for example while
+    /// another viewer is already connected. No password is checked or needed.
+    pub async fn refuse_next(&self, reason: &str) -> Result<()> {
+        let incoming =
+            self.endpoint.accept().await.ok_or_else(|| NetError::Closed("listener stopped".into()))?;
+        let conn = incoming.await.map_err(|e| NetError::Connect(e.to_string()))?;
+        let (send, recv) = conn.accept_bi().await.map_err(|e| NetError::Closed(e.to_string()))?;
+        let (mut writer, mut reader) = (MsgWriter(send), MsgReader(recv));
+        let _ = tokio::time::timeout(Duration::from_secs(5), reader.recv()).await;
+        writer.send(&Message::Denied { reason: reason.into() }).await?;
+        let _ = writer.0.finish();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok(())
+    }
+}
+
+/// Connects to a host, proves the password and checks the host's proof.
+pub async fn connect(addr: SocketAddr, name: &str, password: &str) -> Result<Session> {
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| NetError::Tls(e.to_string()))?
@@ -151,19 +205,34 @@ pub async fn connect(addr: SocketAddr, name: &str) -> Result<Session> {
         .map_err(|e| NetError::Connect(e.to_string()))?;
     let (send, recv) = conn.open_bi().await.map_err(|e| NetError::Closed(e.to_string()))?;
     let (mut writer, mut reader) = (MsgWriter(send), MsgReader(recv));
-    writer.send(&Message::Hello { name: name.into() }).await?;
-    match tokio::time::timeout(Duration::from_secs(5), reader.recv()).await {
-        Ok(Ok(Message::Welcome { name, width, height })) => {
-            Ok(Session { conn, writer, reader, peer_name: name, width, height, _endpoint: endpoint })
+    let exporter = exporter(&conn)?;
+    let proof = auth::proof(password, auth::VIEWER, &exporter);
+    writer.send(&Message::Hello { name: name.into(), proof }).await?;
+    // Wrong passwords are answered slowly on purpose, so allow for that.
+    match tokio::time::timeout(Duration::from_secs(15), reader.recv()).await {
+        Ok(Ok(Message::Welcome { name, width, height, control, proof })) => {
+            if !auth::verify(password, auth::HOST, &exporter, &proof) {
+                conn.close(1u32.into(), b"host not verified");
+                return Err(NetError::HostNotVerified);
+            }
+            Ok(Session { conn, writer, reader, peer_name: name, width, height, control, _endpoint: endpoint })
         }
+        Ok(Ok(Message::Denied { reason })) => Err(NetError::Denied(reason)),
         Ok(Ok(other)) => Err(NetError::Protocol(format!("expected Welcome, got {other:?}"))),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(NetError::Protocol("host sent no Welcome".into())),
     }
 }
 
-/// Accepts any server certificate. Only for sprint 2 on a trusted LAN: sprint 3 puts
-/// the Noise handshake with pinned device keys on top, which is what proves identity.
+fn exporter(conn: &Connection) -> Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    conn.export_keying_material(&mut out, auth::EXPORTER_LABEL, b"")
+        .map_err(|_| NetError::Tls("could not derive session keys".into()))?;
+    Ok(out)
+}
+
+/// Accepts any server certificate: the certificate is throwaway, and identity is proved
+/// by the password exchange bound to this TLS session (see [`crate::auth`]).
 #[derive(Debug)]
 struct AcceptAnyCert(Arc<rustls::crypto::CryptoProvider>);
 
@@ -212,7 +281,7 @@ mod tests {
         let host = Host::bind(0).unwrap();
         let port = host.local_port().unwrap();
         let server = tokio::spawn(async move {
-            let mut s = host.accept("host-pc", 1280, 720).await.unwrap();
+            let mut s = host.accept("host-pc", 1280, 720, "abc-def-ghj", true).await.unwrap();
             assert_eq!(s.peer_name, "viewer-pc");
             for seq in 0..20u64 {
                 let data = Bytes::from(vec![seq as u8; 50_000]);
@@ -230,8 +299,8 @@ mod tests {
         });
 
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let mut v = connect(addr, "viewer-pc").await.unwrap();
-        assert_eq!((v.peer_name.as_str(), v.width, v.height), ("host-pc", 1280, 720));
+        let mut v = connect(addr, "viewer-pc", "ABC DEF GHJ").await.unwrap();
+        assert_eq!((v.peer_name.as_str(), v.width, v.height, v.control), ("host-pc", 1280, 720, true));
         for want in 0..20u64 {
             match v.reader.recv().await.unwrap() {
                 Message::Frame { seq, data, .. } => {
@@ -249,11 +318,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wrong_password_is_refused() {
+        let host = Host::bind(0).unwrap();
+        let port = host.local_port().unwrap();
+        let server = tokio::spawn(async move { host.accept("host-pc", 1, 1, "right-one", true).await });
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        match connect(addr, "viewer-pc", "wrong-one").await {
+            Err(NetError::Denied(reason)) => assert_eq!(reason, "wrong password"),
+            Err(e) => panic!("expected Denied, got {e}"),
+            Ok(_) => panic!("a wrong password was accepted"),
+        }
+        assert!(matches!(server.await.unwrap(), Err(NetError::Denied(_))));
+    }
+
+    #[tokio::test]
     async fn connecting_to_nothing_fails_quickly() {
         // Nothing listens on this port: the attempt must end with an error, not hang.
         let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let started = std::time::Instant::now();
-        assert!(connect(free, "viewer").await.is_err());
+        assert!(connect(free, "viewer", "x").await.is_err());
         assert!(started.elapsed() < Duration::from_secs(8));
     }
 }
