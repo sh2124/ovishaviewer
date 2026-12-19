@@ -31,3 +31,12 @@ jobs:
       - run: cargo test
       - name: Encode a test pattern
         run: cargo run --release -p ov-cli -- capture --source test --seconds 2 --out ci.h264
+      - name: Stream a test pattern from host to viewer over loopback
+        shell: bash
+        run: |
+          cargo build --release -p ov-cli
+          ./target/release/ovv host --source test --no-announce --once --port 21118 &
+          sleep 2
+          ./target/release/ovv view 127.0.0.1:21118 --headless --seconds 5 | tee view.log
+          wait
+          grep -q "Frames shown" view.log
