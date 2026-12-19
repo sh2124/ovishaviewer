@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ov-capture", "crates/ov-codec", "crates/ov-net", "crates/ov-input", "apps/ov-cli"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sh2124/ovishaviewer"

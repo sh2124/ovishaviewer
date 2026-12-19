@@ -25,6 +25,8 @@ pub struct ViewArgs {
     pub password: Option<String>,
     /// Never send mouse or keyboard input, even if the host allows it.
     pub view_only: bool,
+    /// ID server, for a 9-digit ID target.
+    pub server: Option<String>,
 }
 
 struct Incoming {
@@ -36,15 +38,28 @@ struct Incoming {
 
 pub fn run(args: ViewArgs) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
-    let addr = resolve(&args.target)?;
+    let by_id = ov_net::parse_id(&args.target);
+    let addr = if by_id.is_some() { None } else { Some(resolve(&args.target)?) };
+    let server = match (by_id, &args.server) {
+        (Some(_), Some(s)) => Some(crate::by_id::server_addr(s)?),
+        (Some(_), None) => bail!("connecting by ID needs an ID server: add --server host:port"),
+        _ => None,
+    };
     let password = match args.password {
         Some(p) => p,
         None => ask_password()?,
     };
-    println!("Connecting to {addr} directly (no server)...");
-    let session = rt
-        .block_on(ov_net::connect(addr, &args.name, &password))
-        .with_context(|| format!("connecting to {addr}"))?;
+    let session = match (by_id, server, addr) {
+        (Some(id), Some(server), _) => {
+            rt.block_on(crate::by_id::connect(id, server, &args.name, &password))?
+        }
+        (_, _, Some(addr)) => {
+            println!("Connecting to {addr} directly (no server)...");
+            rt.block_on(ov_net::connect(addr, &args.name, &password))
+                .with_context(|| format!("connecting to {addr}"))?
+        }
+        _ => unreachable!("either an ID with a server, or an address"),
+    };
     let (host_name, width, height) = (session.peer_name.clone(), session.width, session.height);
     let control = session.control && !args.view_only && !args.headless;
     println!(

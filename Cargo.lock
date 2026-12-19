@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "ov-capture"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "windows-capture",
@@ -1611,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "ov-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "ov-codec"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "openh264",
  "ov-capture",
@@ -1634,7 +1634,7 @@ dependencies = [
 
 [[package]]
 name = "ov-input"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "enigo",
  "ov-net",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "ov-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "mdns-sd",

@@ -41,7 +41,7 @@ impl Session {
 }
 
 /// Sends messages on the link's stream.
-pub struct MsgWriter(SendStream);
+pub struct MsgWriter(pub(crate) SendStream);
 
 impl MsgWriter {
     pub async fn send(&mut self, msg: &Message) -> Result<()> {
@@ -50,7 +50,7 @@ impl MsgWriter {
 }
 
 /// Receives messages from the link's stream.
-pub struct MsgReader(RecvStream);
+pub struct MsgReader(pub(crate) RecvStream);
 
 impl MsgReader {
     pub async fn recv(&mut self) -> Result<Message> {
@@ -77,6 +77,47 @@ fn transport() -> Arc<TransportConfig> {
     Arc::new(t)
 }
 
+pub(crate) fn server_config(alpn: &[u8]) -> Result<ServerConfig> {
+    let cert = rcgen::generate_simple_self_signed(vec!["ovishaviewer".into()])
+        .map_err(|e| NetError::Tls(e.to_string()))?;
+    let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| NetError::Tls(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key.into())
+        .map_err(|e| NetError::Tls(e.to_string()))?;
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let quic = QuicServerConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
+    let mut config = ServerConfig::with_crypto(Arc::new(quic));
+    config.transport_config(transport());
+    Ok(config)
+}
+
+pub(crate) fn client_config(alpn: &[u8]) -> Result<ClientConfig> {
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| NetError::Tls(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyCert(provider())))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let quic = QuicClientConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
+    let mut config = ClientConfig::new(Arc::new(quic));
+    config.transport_config(transport());
+    Ok(config)
+}
+
+/// A UDP endpoint for a viewer. Use one endpoint for both the ID server and the host,
+/// so the hole the router opens for one also fits the other.
+pub fn client_endpoint(ipv6: bool) -> Result<Endpoint> {
+    let bind: SocketAddr =
+        if ipv6 { "[::]:0".parse().expect("valid") } else { (Ipv4Addr::UNSPECIFIED, 0).into() };
+    let mut endpoint = Endpoint::client(bind)?;
+    endpoint.set_default_client_config(client_config(ALPN)?);
+    Ok(endpoint)
+}
+
 // ring builds everywhere without cmake or nasm (aws-lc-rs needs both on Windows). It lacks
 // post-quantum key exchange; the Noise layer in sprint 3 is where the security decision lives.
 #[allow(deprecated)]
@@ -93,21 +134,17 @@ pub struct Host {
 impl Host {
     /// Starts listening. Port 0 picks a free port.
     pub fn bind(port: u16) -> Result<Host> {
-        let cert = rcgen::generate_simple_self_signed(vec!["ovishaviewer".into()])
-            .map_err(|e| NetError::Tls(e.to_string()))?;
-        let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|e| NetError::Tls(e.to_string()))?
-            .with_no_client_auth()
-            .with_single_cert(vec![cert.cert.der().clone()], key.into())
-            .map_err(|e| NetError::Tls(e.to_string()))?;
-        tls.alpn_protocols = vec![ALPN.to_vec()];
-        let quic = QuicServerConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
-        let mut config = ServerConfig::with_crypto(Arc::new(quic));
-        config.transport_config(transport());
-        let endpoint = Endpoint::server(config, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+        let mut endpoint =
+            Endpoint::server(server_config(ALPN)?, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+        // The same socket also dials out (ID server, hole punching), so the address the
+        // ID server sees is the one viewers can reach.
+        endpoint.set_default_client_config(client_config(ALPN)?);
         Ok(Host { endpoint, failures: AtomicU32::new(0) })
+    }
+
+    /// The UDP endpoint, for talking to the ID server from the same port.
+    pub fn endpoint(&self) -> Endpoint {
+        self.endpoint.clone()
     }
 
     pub fn local_port(&self) -> Result<u16> {
@@ -182,26 +219,22 @@ impl Host {
 
 /// Connects to a host, proves the password and checks the host's proof.
 pub async fn connect(addr: SocketAddr, name: &str, password: &str) -> Result<Session> {
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| NetError::Tls(e.to_string()))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyCert(provider())))
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
-    let quic = QuicClientConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
-    let mut config = ClientConfig::new(Arc::new(quic));
-    config.transport_config(transport());
+    connect_with(client_endpoint(addr.is_ipv6())?, addr, name, password, Duration::from_secs(5)).await
+}
 
-    let bind: SocketAddr =
-        if addr.is_ipv6() { "[::]:0".parse().expect("valid") } else { (Ipv4Addr::UNSPECIFIED, 0).into() };
-    let mut endpoint = Endpoint::client(bind)?;
-    endpoint.set_default_client_config(config);
-
+/// Like [`connect`], from an existing endpoint, waiting up to `wait` for the host to answer
+/// (longer when a router hole is still being punched).
+pub async fn connect_with(
+    endpoint: Endpoint,
+    addr: SocketAddr,
+    name: &str,
+    password: &str,
+    wait: Duration,
+) -> Result<Session> {
     let connecting = endpoint.connect(addr, "ovishaviewer").map_err(|e| NetError::Connect(e.to_string()))?;
-    let conn = tokio::time::timeout(Duration::from_secs(5), connecting)
+    let conn = tokio::time::timeout(wait, connecting)
         .await
-        .map_err(|_| NetError::Connect(format!("no answer from {addr} within 5 s")))?
+        .map_err(|_| NetError::Connect(format!("no answer from {addr} within {} s", wait.as_secs())))?
         .map_err(|e| NetError::Connect(e.to_string()))?;
     let (send, recv) = conn.open_bi().await.map_err(|e| NetError::Closed(e.to_string()))?;
     let (mut writer, mut reader) = (MsgWriter(send), MsgReader(recv));

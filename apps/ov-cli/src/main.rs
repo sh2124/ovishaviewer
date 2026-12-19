@@ -4,6 +4,8 @@
 //!   `.h264` file and prints how long each stage took (sprint 1).
 //! * `ovv host` shares this screen on the local network, and `ovv view` shows it on another
 //!   computer, straight over QUIC with no server (sprint 2). `ovv discover` lists hosts.
+//! * `ovv server` runs a tiny ID server; `ovv host --server` and `ovv view <ID> --server`
+//!   then connect over the internet by 9-digit ID, still directly (sprint 4).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -15,6 +17,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ov_capture::{FrameSource, TestPattern};
 use ov_codec::{EncoderSettings, H264Encoder};
 
+mod by_id;
 mod clock;
 mod host;
 mod remote_input;
@@ -84,8 +87,15 @@ enum Command {
         width: u32,
         #[arg(long, default_value_t = 720)]
         height: u32,
+        /// Also be reachable over the internet by ID through this ID server (host[:port]).
+        #[arg(long)]
+        server: Option<String>,
+        /// Device key file (the ID comes from it). Defaults to the per-user config folder.
+        #[arg(long)]
+        key: Option<PathBuf>,
     },
-    /// Show a host's screen: give its IP address, IP:port, or the name it announces.
+    /// Show a host's screen: give its 9-digit ID (with --server), IP address, IP:port,
+    /// or the name it announces on the local network.
     View {
         target: String,
         /// Name the host sees. Defaults to this computer's name.
@@ -103,6 +113,18 @@ enum Command {
         /// Watch only; never send mouse or keyboard input.
         #[arg(long)]
         view_only: bool,
+        /// ID server for connecting by ID (host[:port]).
+        #[arg(long)]
+        server: Option<String>,
+    },
+    /// Run an ID server, so hosts and viewers can find each other over the internet by ID.
+    /// It keeps only each device's ID and public key, and its address while it is online.
+    Server {
+        #[arg(long, default_value_t = ov_net::rendezvous::DEFAULT_SERVER_PORT)]
+        port: u16,
+        /// File that keeps IDs and public keys across restarts.
+        #[arg(long)]
+        data: Option<PathBuf>,
     },
     /// List OvishaViewer hosts on this network.
     Discover {
@@ -140,6 +162,8 @@ fn main() -> Result<()> {
             view_only,
             width,
             height,
+            server,
+            key,
         } => {
             let src: Box<dyn FrameSource> = match source {
                 Source::Screen => ov_capture::primary_screen().context("opening the screen")?,
@@ -158,17 +182,23 @@ fn main() -> Result<()> {
                     once,
                     password,
                     control: !view_only,
+                    server: server.as_deref().map(by_id::server_addr).transpose()?,
+                    key: key.unwrap_or_else(ov_net::identity::default_key_path),
                 },
             )
         }
-        Command::View { target, name, seconds, headless, password, view_only } => view::run(view::ViewArgs {
-            target,
-            name: name.unwrap_or_else(device_name),
-            seconds,
-            headless,
-            password,
-            view_only,
-        }),
+        Command::View { target, name, seconds, headless, password, view_only, server } => {
+            view::run(view::ViewArgs {
+                target,
+                name: name.unwrap_or_else(device_name),
+                seconds,
+                headless,
+                password,
+                view_only,
+                server,
+            })
+        }
+        Command::Server { port, data } => by_id::run_server(port, data),
         Command::Discover { seconds } => {
             let peers = ov_net::discover(Duration::from_secs_f32(seconds))?;
             if peers.is_empty() {

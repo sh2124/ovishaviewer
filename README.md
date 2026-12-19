@@ -8,7 +8,7 @@ Share a 9-digit ID and a one-time password, and someone can help you on your com
 Your screen, keyboard and files go straight between the two computers, end-to-end encrypted.
 On the same Wi-Fi or office network it works with no server and no internet at all.
 
-> Status: **early development (sprint 3 of 10).** On the same network you can see and control another computer (mouse and keyboard), protected by a one-time password. It's a command line tool for now; the app with buttons comes later. See [what's done and what's missing](docs/STATUS.md).
+> Status: **early development (sprint 4 of 10).** You can see and control another computer (mouse and keyboard), protected by a one-time password: on the same network with no server, or over the internet by 9-digit ID through a tiny ID server you run yourself. It's a command line tool for now; the app with buttons comes later. See [what's done and what's missing](docs/STATUS.md).
 
 
 ## Performance
@@ -39,7 +39,7 @@ is the next performance step.
 
 ## What you can do with it
 
-Seeing and controlling a computer on the same network works today. The other screens are the
+Seeing and controlling a computer works today, on the same network or over the internet by ID. The other screens are the
 planned app, shown as design previews while it is being built.
 
 | | |
@@ -48,9 +48,15 @@ planned app, shown as design previews while it is being built.
 | ![Fix the shop PC in minutes](docs/promo/usecase-support.png) **IT support:** fix a PC in minutes | ![Send files both ways](docs/promo/usecase-files.png) **Files:** both ways, any size |
 | ![Look after every PC](docs/promo/usecase-office.png) **Office and classroom:** saved PCs, unattended access | ![Safe even when a stranger calls](docs/promo/usecase-privacy.png) **Privacy and safety:** Scam Shield, panic key |
 
-### Remote control, tested between two computers
+### Over the internet by ID, tested across two home routers
+
+![Sprint 4: connecting by 9-digit ID across two home routers, then typing, clicking and drawing on the other computer](docs/screenshots/sprint4-connect-by-id.png)
+
+<details><summary>Sprint 3: remote control on the same network</summary>
 
 ![Sprint 3: typing, clicking and drawing on another computer through OvishaViewer](docs/screenshots/sprint3-remote-control.png)
+
+</details>
 
 <details><summary>How sprint 2 (live view, no server) works</summary>
 
@@ -65,7 +71,7 @@ planned app, shown as design previews while it is being built.
 - **Safe by design:** privacy masks for WhatsApp and bank apps, Scam Shield, a panic key, time-limited access and a session receipt after every session.
 - **For everyone:** English, मराठी and हिंदी from day one.
 
-## What works today (sprint 3)
+## What works today (sprint 4)
 
 | Part | Status |
 | --- | --- |
@@ -78,7 +84,9 @@ planned app, shown as design previews while it is being built.
 | Remote mouse and keyboard (Windows, macOS, Linux X11) | Done (sprint 3) |
 | One-time password, checked both ways, never sent over the network | Done (sprint 3) |
 | View-only mode, busy and wrong-password refusals | Done (sprint 3) |
-| Connecting over the internet, file transfer, clipboard, the app UI | Coming next, see [STATUS](docs/STATUS.md) |
+| Connect over the internet by 9-digit ID, through home routers (hole punching) | Done (sprint 4) |
+| Self-hostable ID server that stores only ID, public key and current address | Done (sprint 4) |
+| Relay for strict routers, file transfer, clipboard, the app UI | Coming next, see [STATUS](docs/STATUS.md) |
 
 > **How the password protects you.** The host shows a one-time password. Both computers prove they
 > know it with an HMAC tied to their own encrypted QUIC session, so the password itself never crosses
@@ -105,6 +113,25 @@ ovv view "Office PC"       # by name, then type the password...
 ovv view 192.168.1.20      # ...or by IP address
 ```
 
+Over the internet, by ID. Someone runs the ID server once, on any machine with a public IP
+(a small cloud VM is plenty) and UDP port 21116 open:
+
+```sh
+ovv server --data ids.txt   # keeps only IDs and public keys; addresses only while online
+```
+
+Then:
+
+```sh
+ovv host --server id.example.com        # also prints "Your ID: 482 913 057"
+ovv view 482913057 --server id.example.com
+```
+
+The ID comes from a key made once on each computer, so it stays the same. The server only
+introduces the two computers: the screen, mouse, keyboard and password go directly between them.
+This gets through most home and mobile routers without port forwarding. Some strict office and
+mobile networks change ports for every connection; those need the relay, which is not built yet.
+
 Move the mouse, click, scroll and type in the window to control the host. The window title shows
 fps, capture-to-screen latency, bitrate and round-trip time. Allow UDP port 21118 through the host's
 firewall (Windows asks the first time). On macOS, give the terminal **Screen Recording** and
@@ -122,12 +149,13 @@ See [Performance](#performance) for measured speed.
 ```text
 crates/ov-capture   screen capture: one FrameSource trait, a backend per OS, plus a test pattern
 crates/ov-codec     H.264 encoder and decoder
-crates/ov-net       QUIC link, message protocol, password proof, LAN discovery (mDNS)
+crates/ov-net       QUIC link, message protocol, password proof, LAN discovery (mDNS),
+                    device ID keys, ID server and hole punching (rendezvous)
 crates/ov-input     performs the viewer's mouse and keyboard on the host
-apps/ov-cli         `ovv`, the developer tool: capture, host, view, discover
+apps/ov-cli         `ovv`, the developer tool: capture, host, view, discover, server
 ```
 
-More crates (session, files, rendezvous) and the desktop app arrive sprint by sprint.
+More crates (session, files, relay) and the desktop app arrive sprint by sprint.
 
 ## Building
 

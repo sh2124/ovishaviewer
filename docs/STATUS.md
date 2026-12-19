@@ -1,6 +1,6 @@
 # OvishaViewer: what's done and what's missing
 
-Updated 19 Dec 2026, after sprint 3. ✅ done and tested, 🟡 done but needs testing on real hardware, ⬜ not started.
+Updated 19 Dec 2026, after sprint 4. ✅ done and tested, 🟡 done but needs testing on real hardware, ⬜ not started.
 
 ## Core remote desktop
 
@@ -24,8 +24,12 @@ Updated 19 Dec 2026, after sprint 3. ✅ done and tested, 🟡 done but needs te
 | Feature | State | Notes |
 | --- | --- | --- |
 | Same network, by name (mDNS) or IP | ✅ | No server, no internet |
-| Over the internet: 9-digit ID, rendezvous server | ⬜ | Next big piece. Server stores only ID, public key and current address |
-| NAT hole punching and relay fallback | ⬜ | |
+| Over the internet: 9-digit ID, ID server | ✅ | `ovv server`; stores only ID, public key, and address while online. ID taken from a per-computer Ed25519 key; registrations are signed |
+| Through home routers (NAT hole punching) | ✅ | Tested across two simulated home routers; needs a test on real ISPs |
+| Strict routers that change port per connection (symmetric NAT) | ⬜ | Fails today with a clear message; needs the relay |
+| Relay fallback | ⬜ | Next. Encrypted end to end, so the relay can't see the screen |
+| Viewer and host behind the same router, connecting by ID | 🟡 | Depends on the router (hairpinning). Use the LAN name or IP instead |
+| A public ID server run by Ovisha | ⬜ | Anyone can run `ovv server` today |
 | Saved devices with long-term keys (no password every time) | ⬜ | |
 | Ask the person at the host to allow each connection | ⬜ | Part of the app UI |
 
@@ -47,6 +51,13 @@ Updated 19 Dec 2026, after sprint 3. ✅ done and tested, 🟡 done but needs te
   and their own screens, joined by a virtual Ethernet link. The viewer found the host by name with mDNS, then
   typed text (with Shift and symbols), clicked a button 5 times, drew a curve with a drag, and used Ctrl+A and
   Backspace. Everything arrived on the host. View-only, wrong password and a second viewer were refused.
+- **Two homes over the internet (sprint 4):** six network namespaces: an ID server on a "public" address,
+  two routers doing NAT (Linux MASQUERADE, inbound connections dropped, like a home router) and one computer
+  behind each. Connecting straight to the host's router address timed out, as it should. By ID, 3 of 3
+  connections went through both routers, and typing, clicks and a drawn curve all reached the host at
+  30 fps and 14 ms. With the host's router switched to a new port per connection (symmetric NAT), the
+  connection fails, which is what the relay will fix.
 - **Windows, macOS and Linux:** on every change, GitHub runs the unit tests plus a host-to-viewer session over
-  loopback on all three systems (password check, stream, busy, wrong password).
+  loopback on all three systems (password check, stream, busy, wrong password), plus connecting by ID
+  through an ID server.
 - **Not yet:** two physical PCs, or across Windows and Mac. The test builds in Releases are for that.
