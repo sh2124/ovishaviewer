@@ -1,0 +1,16 @@
+[package]
+name = "ov-cli"
+description = "OvishaViewer developer command line: capture, encode, measure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ovv"
+path = "src/main.rs"
+
+[dependencies]
+ov-capture.workspace = true
+ov-codec.workspace = true
+clap.workspace = true
+anyhow.workspace = true

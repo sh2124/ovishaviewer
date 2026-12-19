@@ -1,0 +1,15 @@
+[package]
+name = "ov-capture"
+description = "Screen capture for OvishaViewer: one trait, a backend per OS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-capture.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+xcap.workspace = true

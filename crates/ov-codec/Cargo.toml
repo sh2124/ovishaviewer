@@ -1,0 +1,11 @@
+[package]
+name = "ov-codec"
+description = "Video encoding and decoding for OvishaViewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ov-capture.workspace = true
+openh264.workspace = true
+thiserror.workspace = true
