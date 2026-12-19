@@ -8,6 +8,8 @@ On the same Wi-Fi or office network it works with no server and no internet at a
 
 > Status: **early development (sprint 1 of 10).** Not ready for everyday use yet.
 
+![Sprint 1: OvishaViewer capturing and encoding a screen](docs/screenshots/sprint1-how-it-works.png)
+
 ## Why OvishaViewer
 
 - **Fast and smooth:** Rust end to end, GPU capture and encoding, direct peer-to-peer links. Target: under 50 ms and 60 fps on a normal connection.
