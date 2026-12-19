@@ -14,16 +14,20 @@
 
 pub mod auth;
 mod discovery;
+pub mod identity;
 pub mod input;
 mod link;
 mod message;
+pub mod rendezvous;
 
 pub use auth::{generate_password, normalise as normalise_password};
 pub use bytes::Bytes;
 pub use discovery::{Announcer, Peer, SERVICE_TYPE, discover};
+pub use identity::{DeviceIdentity, format_id, parse_id};
 pub use input::{InputEvent, Key, MouseButton};
-pub use link::{Host, MsgReader, MsgWriter, Session, connect};
+pub use link::{Host, MsgReader, MsgWriter, Session, client_endpoint, connect, connect_with};
 pub use message::{MAX_MESSAGE, Message};
+pub use quinn::Endpoint;
 
 /// UDP port OvishaViewer listens on by default.
 pub const DEFAULT_PORT: u16 = 21118;

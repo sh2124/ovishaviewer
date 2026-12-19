@@ -25,6 +25,10 @@ pub struct HostArgs {
     pub password: String,
     /// Let the viewer use this computer's mouse and keyboard.
     pub control: bool,
+    /// ID server to register with, to be reachable by ID over the internet.
+    pub server: Option<std::net::SocketAddr>,
+    /// Device key file.
+    pub key: std::path::PathBuf,
 }
 
 pub fn run(mut src: Box<dyn FrameSource>, args: HostArgs) -> Result<()> {
@@ -61,6 +65,10 @@ pub fn run(mut src: Box<dyn FrameSource>, args: HostArgs) -> Result<()> {
             "View only: they cannot control anything."
         }
     );
+
+    if let Some(server) = args.server {
+        crate::by_id::spawn_presence(&rt, host.endpoint(), server, args.key.clone());
+    }
 
     loop {
         let session = match rt.block_on(host.accept(&args.name, width, height, &args.password, args.control))

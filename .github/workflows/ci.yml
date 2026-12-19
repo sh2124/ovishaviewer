@@ -51,3 +51,21 @@ jobs:
           ! $ovv view 127.0.0.1:21118 --headless --seconds 1 --password wrong-one 2> wrong.log
           grep -q "wrong password" wrong.log
           kill %1 || true
+      - name: Connect by 9-digit ID through an ID server
+        shell: bash
+        run: |
+          ovv=./target/release/ovv
+          $ovv server --port 21116 --data ids.txt > server.log 2>&1 &
+          sleep 1
+          $ovv host --source test --no-announce --port 21119 --password ci-pass-456 --server 127.0.0.1 --key ci-device.key > idhost.log 2>&1 &
+          for i in $(seq 1 20); do grep -q "Your ID:" idhost.log && break; sleep 1; done
+          cat idhost.log
+          id=$(sed -n 's/.*Your ID: *\([0-9 ]*\)$/\1/p' idhost.log | tr -d ' ')
+          test ${#id} -eq 9
+          $ovv view "$id" --server 127.0.0.1 --headless --seconds 3 --password ci-pass-456 | tee idview.log
+          grep -q "Frames shown" idview.log
+          grep -q "$id" ids.txt
+          # An ID nobody has is reported as not online.
+          ! $ovv view 123456789 --server 127.0.0.1 --headless --seconds 1 --password x 2> missing.log
+          grep -q "not online" missing.log
+          kill %1 %2 || true

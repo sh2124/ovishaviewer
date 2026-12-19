@@ -2,6 +2,8 @@
 //! body. Lengths cover the kind byte and the body. The format is deliberately plain so
 //! it can be swapped for protobuf later without touching the link code.
 
+use std::net::SocketAddr;
+
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::input::{InputEvent, Key, MouseButton};
@@ -22,6 +24,20 @@ pub enum Message {
     Denied { reason: String },
     /// Viewer → host: mouse or keyboard input.
     Input(InputEvent),
+    /// Host → ID server: "this public key is online here". Signed, so nobody else can
+    /// claim the ID. `timestamp` (Unix seconds) stops old messages being replayed.
+    Register { public_key: [u8; 32], timestamp: u64, signature: [u8; 64] },
+    /// ID server → host: you are online as `id`, and the internet sees you at `public_addr`.
+    Registered { id: u32, public_addr: SocketAddr },
+    /// Viewer → ID server: where is `id`?
+    Lookup { id: u32 },
+    /// ID server → viewer: it is online at `addr`, with this public key.
+    Found { addr: SocketAddr, public_key: [u8; 32] },
+    /// ID server → viewer: no device with that ID is online.
+    NotFound,
+    /// ID server → host: a viewer at `addr` is about to connect; send it a packet so
+    /// your router lets its packets in.
+    Punch { addr: SocketAddr },
     /// Host → viewer: one encoded H.264 access unit.
     Frame {
         seq: u64,
@@ -46,6 +62,12 @@ const PING: u8 = 5;
 const PONG: u8 = 6;
 const DENIED: u8 = 7;
 const INPUT: u8 = 8;
+const REGISTER: u8 = 9;
+const REGISTERED: u8 = 10;
+const LOOKUP: u8 = 11;
+const FOUND: u8 = 12;
+const NOT_FOUND: u8 = 13;
+const PUNCH: u8 = 14;
 
 impl Message {
     /// Encodes the message with its length prefix.
@@ -68,6 +90,31 @@ impl Message {
             Message::Denied { reason } => {
                 body.put_u8(DENIED);
                 put_str(&mut body, reason);
+            }
+            Message::Register { public_key, timestamp, signature } => {
+                body.put_u8(REGISTER);
+                body.put_slice(public_key);
+                body.put_u64(*timestamp);
+                body.put_slice(signature);
+            }
+            Message::Registered { id, public_addr } => {
+                body.put_u8(REGISTERED);
+                body.put_u32(*id);
+                put_str(&mut body, &public_addr.to_string());
+            }
+            Message::Lookup { id } => {
+                body.put_u8(LOOKUP);
+                body.put_u32(*id);
+            }
+            Message::Found { addr, public_key } => {
+                body.put_u8(FOUND);
+                body.put_slice(public_key);
+                put_str(&mut body, &addr.to_string());
+            }
+            Message::NotFound => body.put_u8(NOT_FOUND),
+            Message::Punch { addr } => {
+                body.put_u8(PUNCH);
+                put_str(&mut body, &addr.to_string());
             }
             Message::Input(ev) => {
                 body.put_u8(INPUT);
@@ -145,6 +192,29 @@ impl Message {
                 Message::Welcome { name: get_str(&mut body)?, width, height, control, proof }
             }
             DENIED => Message::Denied { reason: get_str(&mut body)? },
+            REGISTER => {
+                let public_key = get_proof(&mut body)?;
+                need(&body, 8 + 64)?;
+                let timestamp = body.get_u64();
+                let mut signature = [0u8; 64];
+                body.copy_to_slice(&mut signature);
+                Message::Register { public_key, timestamp, signature }
+            }
+            REGISTERED => {
+                need(&body, 4)?;
+                let id = body.get_u32();
+                Message::Registered { id, public_addr: get_addr(&mut body)? }
+            }
+            LOOKUP => {
+                need(&body, 4)?;
+                Message::Lookup { id: body.get_u32() }
+            }
+            FOUND => {
+                let public_key = get_proof(&mut body)?;
+                Message::Found { addr: get_addr(&mut body)?, public_key }
+            }
+            NOT_FOUND => Message::NotFound,
+            PUNCH => Message::Punch { addr: get_addr(&mut body)? },
             INPUT => {
                 need(&body, 1)?;
                 Message::Input(match body.get_u8() {
@@ -203,6 +273,10 @@ fn put_str(b: &mut BytesMut, s: &str) {
     b.put_slice(s);
 }
 
+fn get_addr(b: &mut Bytes) -> Result<SocketAddr> {
+    get_str(b)?.parse().map_err(|_| NetError::Protocol("bad address".into()))
+}
+
 fn get_proof(b: &mut Bytes) -> Result<[u8; 32]> {
     if b.remaining() < 32 {
         return Err(NetError::Protocol("message too short".into()));
@@ -245,6 +319,15 @@ mod tests {
             proof: [9; 32],
         });
         round_trip(Message::Denied { reason: "wrong password".into() });
+        round_trip(Message::Register { public_key: [1; 32], timestamp: 1_766_150_000, signature: [2; 64] });
+        round_trip(Message::Registered {
+            id: 482_913_057,
+            public_addr: "203.0.113.7:40001".parse().unwrap(),
+        });
+        round_trip(Message::Lookup { id: 482_913_057 });
+        round_trip(Message::Found { addr: "[2001:db8::1]:21118".parse().unwrap(), public_key: [5; 32] });
+        round_trip(Message::NotFound);
+        round_trip(Message::Punch { addr: "198.51.100.4:51000".parse().unwrap() });
         round_trip(Message::Input(InputEvent::MouseMove { x: 0, y: 65535 }));
         round_trip(Message::Input(InputEvent::Button { button: MouseButton::Right, down: true }));
         round_trip(Message::Input(InputEvent::Scroll { dx: -1, dy: 3 }));
