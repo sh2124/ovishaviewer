@@ -254,7 +254,8 @@ fn resolve(target: &str) -> Result<SocketAddr> {
 
 fn to_0rgb(rgba: &[u8], out: &mut Vec<u32>) {
     out.clear();
-    out.extend(rgba.chunks_exact(4).map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])));
+    let (pixels, _) = rgba.as_chunks::<4>();
+    out.extend(pixels.iter().map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])));
 }
 
 /// Largest size with the same aspect ratio that fits in max_w × max_h.
