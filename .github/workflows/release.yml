@@ -1,0 +1,92 @@
+name: Release
+
+# Builds `ovv` for Windows, macOS and Linux.
+# - On a pull request that touches this file: builds only, to prove it works.
+# - On a tag like v0.2.0 (or a manual run): builds and attaches the files to the GitHub release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macos-apple-silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macos-intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+          - name: linux-x64
+            # Oldest supported runner, so the binary runs on older distributions too.
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install Linux capture libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libgbm-dev libdbus-1-dev libxcb1-dev libxrandr-dev libegl-dev libwayland-dev clang
+      - name: Build
+        shell: bash
+        env:
+          # Windows: bundle the C runtime so no Visual C++ redistributable is needed.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked -p ov-cli --target ${{ matrix.target }}
+      - name: Smoke test
+        # The Intel macOS build is cross-compiled on Apple Silicon; Rosetta runs it.
+        shell: bash
+        run: |
+          ./target/${{ matrix.target }}/release/ovv --version
+          ./target/${{ matrix.target }}/release/ovv capture --source test --seconds 1 --out smoke.h264
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          dir="ovishaviewer-$ver-${{ matrix.name }}"
+          mkdir "$dir"
+          cp README.md LICENSE "$dir/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/${{ matrix.target }}/release/ovv.exe "$dir/"
+            7z a "$dir.zip" "$dir" > /dev/null
+            echo "file=$dir.zip" >> "$GITHUB_OUTPUT"
+          else
+            cp target/${{ matrix.target }}/release/ovv "$dir/"
+            tar czf "$dir.tar.gz" "$dir"
+            echo "file=$dir.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ steps.pkg.outputs.file }}
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.pkg.outputs.file }}
+          body_path: .github/release-notes.md
